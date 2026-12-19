@@ -67,6 +67,42 @@ def bump_version(version):
     return "%s.%s.%d%s" % (major, minor, int(patch) + 1, suffix)
 
 
+def version_key(version):
+    """取版本号的前三段，用于和上一次本地版本比较。"""
+    m = re.match(r"^(\d+)\.(\d+)\.(\d+)", str(version).strip())
+    if not m:
+        return None
+    return tuple(int(x) for x in m.groups())
+
+
+def normalized_source(content):
+    """比较补丁内容时忽略 build 会改写的 version / url 行。"""
+    content = content.replace("\r\n", "\n")
+    content = re.sub(
+        r'(^\s*version\s*=\s*")[^"]*(")', r'\1<version>\2', content, count=1, flags=re.M)
+    content = re.sub(
+        r'(^\s*url\s*=\s*")[^"]*(")', r'\1<url>\2', content, count=1, flags=re.M)
+    return content
+
+
+def next_override_version(upstream_version, previous_version, changed):
+    """覆盖源版本始终高于上游和上一版本；内容没变则不改版本。"""
+    upstream_next = bump_version(str(upstream_version))
+    previous_version = str(previous_version or "")
+    previous_key = version_key(previous_version) if previous_version else None
+    upstream_key = version_key(upstream_version)
+    if previous_key is None:
+        return upstream_next
+    if changed:
+        if upstream_key is not None and previous_key < upstream_key:
+            return upstream_next
+        return bump_version(previous_version)
+    next_key = version_key(upstream_next) if upstream_next else None
+    if next_key is not None and next_key > previous_key:
+        return upstream_next
+    return previous_version
+
+
 def rewrite_url(content, new_url):
     """改 js 顶部的 url = "..."（也就是源内声明的更新地址）。"""
     pattern = re.compile(r'(^\s*url\s*=\s*")([^"]*)(")', re.M)
@@ -116,6 +152,13 @@ def main():
         if f.endswith(".js") and f not in NOT_A_SOURCE
     }
 
+    previous_versions = {}
+    if os.path.exists(INDEX_PATH):
+        with open(INDEX_PATH, "r", encoding="utf-8") as f:
+            for old_entry in json.load(f):
+                if old_entry.get("fileName") and old_entry.get("version"):
+                    previous_versions[old_entry["fileName"]] = old_entry["version"]
+
     index = []
     patched, bumped = [], []
 
@@ -130,7 +173,19 @@ def main():
                 content = f.read()
             patched.append(file_name)
 
-            new_version = bump_version(str(entry.get("version", "0.0.0")))
+            previous_content = None
+            previous_path = os.path.join(SOURCES_DIR, file_name)
+            if os.path.exists(previous_path):
+                with open(previous_path, "r", encoding="utf-8") as f:
+                    previous_content = f.read()
+            changed = previous_content is None or (
+                normalized_source(previous_content) != normalized_source(content)
+            )
+            new_version = next_override_version(
+                str(entry.get("version", "0.0.0")),
+                previous_versions.get(file_name),
+                changed,
+            )
             old_version = entry.get("version")
             if new_version:
                 content, ok = rewrite_version(content, new_version)

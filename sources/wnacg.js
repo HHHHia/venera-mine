@@ -7,7 +7,7 @@ class Wnacg extends ComicSource {
     // unique id of the source
     key = "wnacg"
 
-    version = "1.0.7"
+    version = "1.0.8"
 
     minAppVersion = "1.0.0"
 
@@ -94,32 +94,36 @@ class Wnacg extends ComicSource {
             let res = await fetch(url)
             if (res.status == 200) {
                 let html = await res.text()
-                let document = new HtmlDocument(html)
-                // 提取所有链接
-                let links = document.querySelectorAll("a[href]")
-                let seenDomains = new Set()
+                domains = this.parseInitialConfigDomains(html)
 
-                for (let link of links) {
-                    let href = link.attributes["href"]
-                    if (!href) continue
+                if (domains.length == 0) {
+                    // 旧版发布页把域名写在 <a href> 里，保留这条路径作为兼容回退
+                    let document = new HtmlDocument(html)
+                    let links = document.querySelectorAll("a[href]")
+                    let seenDomains = new Set()
 
-                    // 提取域名（支持 http:// 和 https://）
-                    let match = href.match(/^https?:\/\/([^\/]+)/)
-                    if (match) {
-                        let domain = match[1]
-                        // 只提取有效的域名，排除 wn01.link 自身和其他无关链接
-                        if (domain &&
-                            domain.includes(".") &&
-                            !domain.includes("wn01.link") &&
-                            !domain.includes("google.cn") &&
-                            !domain.includes("cdn-cgi") &&
-                            !seenDomains.has(domain)) {
-                            domains.push(domain)
-                            seenDomains.add(domain)
+                    for (let link of links) {
+                        let href = link.attributes["href"]
+                        if (!href) continue
+
+                        // 提取域名（支持 http:// 和 https://）
+                        let match = href.match(/^https?:\/\/([^\/]+)/)
+                        if (match) {
+                            let domain = match[1]
+                            // 只提取有效的域名，排除 wn01.link 自身和其他无关链接
+                            if (domain &&
+                                domain.includes(".") &&
+                                !domain.includes("wn01.link") &&
+                                !domain.includes("google.cn") &&
+                                !domain.includes("cdn-cgi") &&
+                                !seenDomains.has(domain)) {
+                                domains.push(domain)
+                                seenDomains.add(domain)
+                            }
                         }
                     }
+                    document.dispose()
                 }
-                document.dispose()
 
                 if (domains.length > 0) {
                     title = "Update Success"
@@ -159,6 +163,45 @@ class Wnacg extends ComicSource {
         } else {
             this.overwriteDomains(domains)
         }
+    }
+
+    /**
+     * 从新版发布页的 window.__INITIAL_CONFIG__.sites 中提取域名。
+     * 页面上没有对应的 <a href>，所以不能再只靠链接扫描。
+     */
+    parseInitialConfigDomains(html) {
+        let marker = 'window.__INITIAL_CONFIG__'
+        let markerIndex = html.indexOf(marker)
+        if (markerIndex < 0) return []
+
+        let start = html.indexOf('{', markerIndex + marker.length)
+        let end = html.indexOf('</script>', start)
+        if (start < 0 || end < 0) return []
+
+        let jsonText = html.slice(start, end).trim()
+        if (jsonText.endsWith(';')) jsonText = jsonText.slice(0, -1).trim()
+
+        let config
+        try {
+            config = JSON.parse(jsonText)
+        } catch (e) {
+            return []
+        }
+        if (!config || !Array.isArray(config.sites)) return []
+
+        let domains = []
+        let seenDomains = new Set()
+        for (let site of config.sites) {
+            let siteUrl = site && typeof site.url === 'string' ? site.url.trim() : ''
+            let match = siteUrl.match(/^https?:\/\/([^\/]+)/)
+            if (!match) continue
+            let domain = match[1]
+            if (domain && domain.includes('.') && !seenDomains.has(domain)) {
+                domains.push(domain)
+                seenDomains.add(domain)
+            }
+        }
+        return domains
     }
 
     parseComic(c) {
